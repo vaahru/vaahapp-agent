@@ -30,6 +30,13 @@ pub struct Config {
     /// Website discovery (collect/sites.rs): domain names from nginx/Apache/Caddy configs. On by default.
     #[serde(default = "default_true")]
     pub discover_sites: bool,
+    /// Opt-in: also report the top processes by CPU (name + owner, never command lines). Off by default.
+    #[serde(default)]
+    pub top_processes: bool,
+    /// Remote actions (actions.rs): run signed actions from the fixed compiled-in list. On by default;
+    /// only this file can change it, never the server.
+    #[serde(default = "default_true")]
+    pub remote_actions: bool,
 }
 
 fn default_true() -> bool {

@@ -9,8 +9,12 @@ This repository exists so you can see exactly what the agent does on your machin
 - Linux x86_64 and aarch64 with systemd. Built to run on old systems too (static binary, no glibc
   dependency); tested on Debian 12, Ubuntu 24.04 and CentOS 7.
 - **Outbound only**: it opens no listening port.
-- **Read-only**: it never runs anything the server sends. There is no remote command channel. It changes
-  nothing on your server apart from its own spool file, and it never installs or fixes packages.
+- **No remote shell**: it never runs a command string from the server. It can run only a short, fixed
+  list of actions compiled into the binary (reboot, cancel a reboot, restart a service, install security
+  updates, refresh data), each signed by the vaahapp server and confirmed by you with 2FA in the
+  dashboard. On by default; `remote_actions = false` turns it off, and the dashboard cannot turn it back
+  on (see [Remote actions](#remote-actions)). Apart from those actions it changes nothing on your server
+  except its own files in `/var/lib/vaahapp`.
 - **Self-update is opt-in and signed**: off unless you install with `--auto-update` (see below).
 
 ## What it collects
@@ -28,12 +32,14 @@ This repository exists so you can see exactly what the agent does on your machin
 | Pending updates (and how many are security updates), reboot required | `apt-get -s upgrade` / `yum -C check-update` | hourly |
 | Installed package names and versions, for the CVE scan | `dpkg-query -W` / `rpm -qa` | daily, and after packages change |
 | Security baseline audit (see below) | see below | every 6 h |
-| Hostname, OS, kernel, CPU model and count, boot time | `/proc`, `/etc/os-release` | start, daily, on change |
+| Hostname, OS, kernel, CPU model and count, boot time, virtualization type (`kvm`, `lxc`, `none` = bare metal…) | `/proc`, `/etc/os-release`, `systemd-detect-virt` | start, daily, on change |
 | Websites: domain names your web servers are configured for, which web server (nginx / Apache / Caddy), TLS on/off | `/etc/nginx/nginx.conf`, Apache's main config (`apache2.conf` / `httpd.conf`) and the files they include, `/etc/caddy/Caddyfile` and Caddyfiles mounted into running Caddy containers (`docker inspect`). Read only; nothing is executed | checked every 30 min, sent when changed and daily |
+| Top 8 systemd services by CPU since the last report, with their memory (0.5.0+) | cgroups: `cpu.stat` / `memory.current` (v2) or `cpuacct.usage` / `memory.usage_in_bytes` (v1) | every report |
+| **Opt-in** (`top_processes = true`): top 5 processes by CPU, grouped by process name and owner, with count and memory (0.5.0+) | `/proc/<pid>/stat` (the short `comm` name only) and the file owner of `/proc/<pid>` | every report |
 
 **Never collected:** file contents, environment variables, process command lines, user names (except the
-names of extra UID-0 accounts or accounts without a password, when the audit finds them), passwords, keys,
-logs, or your website data. Website discovery reads your web server configuration to find the
+names of extra UID-0 accounts or accounts without a password, when the audit finds them, and the owners of
+the top processes when you turn on `top_processes`), passwords, keys, logs, or your website data. Website discovery reads your web server configuration to find the
 `server_name` / `ServerName` / site addresses, but sends **only the domain names, the web server and TLS
 on/off**: no paths, upstreams, certificates or other settings. Turn it off with `discover_sites = false`.
 
@@ -66,7 +72,8 @@ Read-only checks. Each one reports pass / warn / fail with the observed value:
 ## Why it runs as root
 
 Several sources need root: the journal, `fail2ban-client`, the docker socket, `sshd -T` and
-`/etc/shadow`. The systemd unit limits what root can do:
+`/etc/shadow`; remote actions need `systemctl` and `systemd-run`. The systemd unit limits what root can
+do (update runs and reboots happen in their own transient systemd units, outside these limits):
 - `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only` and `PrivateTmp`
 - writes allowed only to `/var/lib/vaahapp`
 - `MemoryMax=128M` and `CPUQuota=10%`
@@ -115,7 +122,11 @@ token = "vah_…"
 interval = 60
 services = ["myapp"]   # optional: extra systemd units to watch
 # discover_sites = false   # optional: don't report website domain names (on by default)
+# top_processes = true     # optional: also report the top 5 processes by CPU (name + owner; off by default)
+# remote_actions = false   # optional: refuse all remote actions (on by default)
 ```
+
+`vaahapp-agent --top` prints the services and processes it would report, measured over 5 seconds.
 
 If the server is unreachable, reports wait in `/var/lib/vaahapp/spool.jsonl` (up to 24 h) and are sent
 later, oldest first.
@@ -137,7 +148,38 @@ only if all of these hold:
 - every endpoint is `https://`
 
 A tampered or stale list is ignored. The list can add routes but never removes the one you configured.
+Since 0.6.0 the list also carries the public key for remote actions (`actions_key`); without a valid list
+the agent holds no key and refuses every action.
 The last good copy is cached in `/var/lib/vaahapp/endpoints.json`.
+
+## Remote actions
+
+From the dashboard you can ask the agent to do one of these things ([`src/actions/`](src/actions/)):
+
+| Action | What runs on the server |
+|---|---|
+| Reboot, now (in 60 s) or at a set time | `systemd-run --unit=vaahapp-reboot --on-active=<seconds> systemctl reboot` |
+| Cancel a scheduled reboot | `systemctl stop vaahapp-reboot.timer` |
+| Restart a service | `systemctl restart <unit>`, only for a `.service` the agent itself reported in its last report (a key service or a failed unit), never the agent itself |
+| Install security updates | `unattended-upgrade -v` (Debian/Ubuntu), `dnf -y upgrade --security` or `yum -y update --security` (RHEL family), in its own transient unit `vaahapp-updates-<id>` |
+| Refresh data | nothing runs; the next report re-reads host info, packages, the audit and pending updates |
+
+That list is compiled into the binary; the server cannot add to it or send a command line. The agent
+runs an action only if all of these hold:
+- `remote_actions` is on in `/etc/vaahapp/agent.toml`
+- its ed25519 signature verifies with the actions key, which reaches the agent only inside the signed
+  endpoint list (see below), so a relay or anyone between you and the server cannot forge one
+- it names this server (derived from your token), it is no more than a few minutes past its expiry,
+  and its id was never used before (replays are refused)
+
+The vaahapp dashboard asks you to confirm every action with your 2FA code before it signs it. Results
+(scheduled, done, failed, refused and why) come back in the next report and show in the dashboard; the
+agent logs each one to the journal (`journalctl -u vaahapp-agent`).
+
+Remote actions are **on by default**. To turn them off, set `remote_actions = false` in
+`/etc/vaahapp/agent.toml` and restart the service, or install / upgrade with `--no-remote-actions`
+(`--remote-actions` turns them back on). The setting lives only in that file: the dashboard cannot change
+it, and an upgrade without either flag keeps your choice.
 
 ## Build
 

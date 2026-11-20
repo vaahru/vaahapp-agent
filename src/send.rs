@@ -1,7 +1,9 @@
 //! Delivery with endpoint failover and an on-disk spool: reports that could not be delivered anywhere
 //! are appended as JSON lines and re-sent oldest first.
 
-use crate::report::Report;
+use crate::actions::{Signed, PER_RESPONSE};
+use crate::report::{ActionResult, Report};
+use serde::Deserialize;
 use crate::util::{log, now};
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -22,7 +24,8 @@ const PASS_PAUSE: Duration = Duration::from_secs(3);
 const PASS_BUDGET: Duration = Duration::from_secs(30);
 
 pub enum Outcome {
-    Ok,
+    /// 200, with the signed actions the response carried (0.6.0+, usually none).
+    Ok(Vec<Signed>),
     /// Network error, 5xx or 401: keep for later.
     Retry(String),
     /// 400: the server will never accept this batch.
@@ -38,6 +41,29 @@ pub struct Sender {
     primary_tried: i64,
     auth: String,
     spool: String,
+    /// Signed actions received in 200 responses, taken by main.rs (actions.rs checks them).
+    inbox: Vec<Signed>,
+    /// Action results carried by reports that got a 200, taken by main.rs.
+    delivered: Vec<ActionResult>,
+}
+
+/// `200 {"ok": true, "accepted": N, "actions": [...]}`. Only `actions` matters to the agent.
+#[derive(Deserialize)]
+struct Response {
+    #[serde(default)]
+    actions: Option<Vec<serde_json::Value>>,
+}
+
+/// Signed actions from a 200 body (at most 10). An unparsable body or entry is ignored: the reports
+/// were accepted either way, and an action the agent cannot read is never run.
+pub fn parse_response(body: &str) -> Vec<Signed> {
+    let Ok(r) = serde_json::from_str::<Response>(body) else { return Vec::new() };
+    r.actions
+        .unwrap_or_default()
+        .into_iter()
+        .take(PER_RESPONSE)
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect()
 }
 
 /// Errors where another endpoint may succeed: no connection, timeouts, and gateway/5xx answers
@@ -65,6 +91,25 @@ impl Sender {
             primary_tried: now(),
             auth: format!("Bearer {}", token.trim()),
             spool: spool.to_string(),
+            inbox: Vec::new(),
+            delivered: Vec::new(),
+        }
+    }
+
+    /// Signed actions received since the last call.
+    pub fn take_actions(&mut self) -> Vec<Signed> {
+        std::mem::take(&mut self.inbox)
+    }
+
+    /// Action results delivered (HTTP 200) since the last call.
+    pub fn take_delivered(&mut self) -> Vec<ActionResult> {
+        std::mem::take(&mut self.delivered)
+    }
+
+    fn accepted(&mut self, reports: &[Report], actions: Vec<Signed>) {
+        self.inbox.extend(actions);
+        for r in reports {
+            self.delivered.extend(r.action_results.iter().flatten().cloned());
         }
     }
 
@@ -106,7 +151,7 @@ impl Sender {
             .set("Content-Encoding", "gzip")
             .send_bytes(&bytes)
         {
-            Ok(_) => Outcome::Ok,
+            Ok(r) => Outcome::Ok(parse_response(&r.into_string().unwrap_or_default())),
             Err(ureq::Error::Status(400, r)) => Outcome::Drop(format!("400 {}", r.into_string().unwrap_or_default())),
             Err(ureq::Error::Status(code, _)) => Outcome::Retry(format!("HTTP {code}")),
             Err(e) => Outcome::Retry(e.to_string()),
@@ -132,7 +177,7 @@ impl Sender {
     fn pass(&mut self, reports: &[Report]) -> Outcome {
         if self.current != 0 && now() - self.primary_tried >= PRIMARY_RETRY {
             self.primary_tried = now();
-            if let o @ Outcome::Ok = self.post_to(&self.candidates[0].clone(), reports) {
+            if let o @ Outcome::Ok(_) = self.post_to(&self.candidates[0].clone(), reports) {
                 log(&format!("back on primary endpoint {}", self.candidates[0]));
                 self.current = 0;
                 return o;
@@ -146,7 +191,7 @@ impl Sender {
         for step in 1..n {
             let i = (self.current + step) % n;
             let o = self.post_to(&self.candidates[i].clone(), reports);
-            if let Outcome::Ok = o {
+            if let Outcome::Ok(_) = o {
                 log(&format!("switched endpoint {} -> {}", self.candidates[self.current], self.candidates[i]));
                 self.current = i;
                 if i != 0 {
@@ -161,9 +206,16 @@ impl Sender {
     /// Sends the current report; on success also drains the spool.
     pub fn deliver(&mut self, report: Report) {
         match self.post(std::slice::from_ref(&report)) {
-            Outcome::Ok => self.drain(),
+            Outcome::Ok(actions) => {
+                self.accepted(std::slice::from_ref(&report), actions);
+                self.drain();
+            }
             Outcome::Retry(e) => {
                 log(&format!("send failed on all endpoints, spooled: {e}"));
+                // Action results stay in actions.json and ride on the next live report, so the spooled
+                // copy does not need them (keeps the spool small, avoids 1440 copies after an outage).
+                let mut report = report;
+                report.action_results = None;
                 self.append(&report);
             }
             Outcome::Drop(e) => log(&format!("report rejected: {e}")),
@@ -214,7 +266,12 @@ impl Sender {
         while !pending.is_empty() {
             let n = pending.len().min(BATCH);
             match self.post(&pending[..n]) {
-                Outcome::Ok | Outcome::Drop(_) => {
+                Outcome::Ok(actions) => {
+                    // Spools written by 0.6.0+ carry no results, but this costs nothing and is safe.
+                    let sent: Vec<Report> = pending.drain(..n).collect();
+                    self.accepted(&sent, actions);
+                }
+                Outcome::Drop(_) => {
                     pending.drain(..n);
                 }
                 Outcome::Retry(e) => {

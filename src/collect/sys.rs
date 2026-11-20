@@ -149,5 +149,20 @@ pub fn host() -> Host {
         cpu_model,
         cpu_count,
         boot_time: now() - uptime() as i64,
+        virt: None, // filled by the Collector only when host is sent (virt() spawns a process)
     }
+}
+
+/// `systemd-detect-virt` output → "kvm", "xen", "lxc", ..., "none" (bare metal). It exits non-zero when
+/// it prints "none", so the exit code is not used; empty or odd output → None.
+pub fn parse_virt(out: &str) -> Option<String> {
+    let v = out.lines().next()?.trim();
+    (!v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| v.to_string())
+}
+
+/// Virtualization type, `None` when systemd-detect-virt is missing, hangs or prints nothing.
+pub fn virt() -> Option<String> {
+    let bin = crate::util::which("systemd-detect-virt")?;
+    let (_, out) = crate::util::run(&bin, &[], std::time::Duration::from_secs(5))?;
+    parse_virt(&out)
 }

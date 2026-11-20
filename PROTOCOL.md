@@ -1,6 +1,7 @@
 # Agent → server protocol (v1)
 
-The agent only pushes. There is no inbound port and no command channel.
+The agent only pushes; there is no inbound port. Since 0.6.0 the server may return **signed actions** from
+a fixed list in the response (see "Remote actions"); the agent never runs a command string.
 
 ## Request
 `POST {url}/api/agent/v1/report`
@@ -46,7 +47,8 @@ self-update is switched on (both since 0.3.0).
 
 - `ts`: unix seconds when the sample was taken. The server rejects reports older than 25 h or more than
   5 min in the future.
-- `host`: sent with the first report after start and then once a day.
+- `host`: sent with the first report after start and then once a day. Since 0.6.0 it may carry `virt`
+  (`systemd-detect-virt`: `kvm`, `xen`, `lxc`, … or `none` = bare metal; absent when unknown).
 - `sys.cpu_pct` / `net`: rates since the previous sample, so absent in the very first report.
 - `security.ssh_failed`, `oom_kills`: counts since the previous report.
 - `security.f2b_banned`: refreshed every 5 min. `updates_*` and `reboot_required`: refreshed hourly.
@@ -55,8 +57,52 @@ self-update is switched on (both since 0.3.0).
 - `sites` (0.4.0+, unless `discover_sites = false`): the websites the nginx / Apache / Caddy config files mention, e.g.
   `[{"domain": "example.com", "server": "nginx", "tls": true, "wildcard": false}]`. Present only when the
   list changed and once a day; the server replaces its copy with each list it receives (`[]` = none).
+- `top` (0.5.0+): CPU consumers since the previous report, CPU % of the whole machine (same scale as
+  `sys.cpu_pct`), memory in MB. Absent in the first report and when neither cgroups nor `/proc` can be read.
+  `{"units": [{"name": "php8.4-fpm.service", "cpu_pct": 78.2, "mem_mb": 375}],
+    "procs": [{"name": "php-fpm8.4", "user": "croota", "n": 5, "cpu_pct": 76.9, "mem_mb": 388}]}`
+  `units`: up to 8 systemd services (plus `user.slice`), busiest first, idle (< 0.1 %) ones left out.
+  `procs`: only with `top_processes = true` in agent.toml; up to 5 groups of processes with the same name
+  (`comm`, max 15 chars) and owner. Never command lines.
+
+- `remote_actions` (0.6.0+): `true` when remote actions are switched on in agent.toml **and** the agent holds
+  a verified actions key; the server offers actions only to such agents. Sent in every report.
+- `action_results` (0.6.0+): results not yet delivered, oldest first, max 20, e.g.
+  `[{"id": 42, "state": "scheduled", "msg": "reboot at 1795000000", "ts": 1794990000}]`.
+  States: `scheduled` (reboot timer set), `running` (updates started), `done`, `failed`, `rejected`
+  (refused before running: bad signature, wrong server, expired, unknown kind, disabled, unit not allowed).
+  The agent keeps a result until a report carrying it is accepted (200); the server ignores repeats.
 
 ## Response
-- `200 {"ok": true, "accepted": N}`
+- `200 {"ok": true, "accepted": N}`, since 0.6.0 optionally `"actions": [Signed, ...]` (max 10).
 - `401` bad or revoked token: the agent keeps the report in its spool and retries later.
 - `400` malformed body: the agent drops that batch (logged), so one bad report cannot block the spool.
+
+## Remote actions (0.6.0+)
+Reports pass Cloudflare and relays that terminate TLS, so an action is trusted only by its signature.
+
+- **Actions key**: ed25519; the private half lives only on the vaahapp server (`VAAHAPP_ACTIONS_KEY`,
+  base64 32-byte seed). The public half reaches agents inside the **signed endpoint list** (offline key,
+  compiled-in public key): optional payload field `"actions_key": "<base64 32 bytes>"`. No verified key →
+  every action is `rejected`.
+- **Signed**: `{"payload": base64(json), "sig": base64(ed25519(payload bytes))}`; payload:
+  `{"v": 1, "id": 42, "server": "<hex of the first 16 bytes of sha256(agent token)>", "kind": "...",
+    "args": {...}, "issued": 1794990000, "expires": 1794990600}`
+- Agent checks, in order: `remote_actions` on; signature; `v == 1`; `server` equals its own token hash prefix;
+  `issued - 300 <= now <= expires + 300`; `id` not seen before (ids kept in `/var/lib/vaahapp/actions.json`,
+  last 500); kind known; args valid. Any failure → `rejected` with the reason.
+- **Kinds** (fixed, compiled in):
+  - `reboot` `{"at": unix}`: `at == 0` → in 60 s; else at that time (`at - now` seconds, min 60). Runs
+    `systemd-run --unit=vaahapp-reboot --on-active=<s> systemctl reboot` after stopping an existing
+    `vaahapp-reboot.timer`. Result `scheduled`. The reboot itself shows as a new `host.boot_time`.
+  - `reboot_cancel` `{}`: `systemctl stop vaahapp-reboot.timer` → `done` (also when nothing was pending).
+  - `restart` `{"unit": "nginx.service"}`: allowed only if the unit matches `^[A-Za-z0-9@._:-]+\.service$`
+    and is in the agent's own last `services` or `failed_units` list. `systemctl restart <unit>` (90 s
+    timeout) → `done` / `failed` with the exit status.
+  - `updates` `{}`: security updates in a transient unit outside the agent sandbox:
+    `systemd-run --unit=vaahapp-updates-<id> <cmd>`; deb `unattended-upgrade -v`, rpm `dnf -y upgrade
+    --security` or `yum -y update --security`. Result `running`, then `done` / `failed` once the unit ends
+    (`systemctl show -p ActiveState,Result,ExecMainStatus`). Then packages + security are re-collected.
+  - `refresh` `{}`: the next report carries `host`, `packages`, `audit` and refreshed `security` → `done`.
+- Switch: `remote_actions = true|false` in `/etc/vaahapp/agent.toml`, default `true`; `install.sh
+  --no-remote-actions` writes `false`. The dashboard cannot change it.

@@ -101,6 +101,12 @@ impl SecurityCollector {
         }
     }
 
+    /// The next collect re-reads fail2ban, pending updates and reboot-required.
+    pub fn force(&mut self) {
+        self.f2b_at = 0;
+        self.updates_at = 0;
+    }
+
     pub fn collect(&mut self) -> Security {
         let ts = now();
         let since = local_time(self.last_ts);

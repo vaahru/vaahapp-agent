@@ -234,6 +234,11 @@ impl AuditCollector {
         AuditCollector { at: 0 }
     }
 
+    /// The next collect runs the audit regardless of schedule.
+    pub fn force(&mut self) {
+        self.at = 0;
+    }
+
     pub fn collect(&mut self) -> Option<Vec<AuditItem>> {
         let ts = now();
         if self.at != 0 && ts - self.at < EVERY {

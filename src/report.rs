@@ -38,6 +38,49 @@ pub struct Report {
     /// Discovered websites (collect/sites.rs); only when the list changed or once a day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sites: Option<Vec<Site>>,
+    /// Top CPU consumers since the previous report (collect/top.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<Top>,
+    /// Remote actions on in agent.toml AND a verified actions key held (0.6.0+). Set by main.rs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_actions: Option<bool>,
+    /// Undelivered action results, oldest first, max 20 (actions.rs). Set by main.rs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_results: Option<Vec<ActionResult>>,
+}
+
+/// Outcome of one remote action. state: scheduled | running | done | failed | rejected.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ActionResult {
+    pub id: u64,
+    pub state: String,
+    pub msg: String,
+    pub ts: i64,
+}
+
+/// Services always; processes only with `top_processes = true`. CPU % is of the whole machine.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+pub struct Top {
+    pub units: Vec<TopUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procs: Option<Vec<TopProc>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TopUnit {
+    pub name: String,
+    pub cpu_pct: f64,
+    pub mem_mb: u64,
+}
+
+/// Processes grouped by name (`comm`) and owner; `n` = how many.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TopProc {
+    pub name: String,
+    pub user: String,
+    pub n: u32,
+    pub cpu_pct: f64,
+    pub mem_mb: u64,
 }
 
 /// A domain this server's web server is configured for. server: nginx | apache | caddy.
@@ -76,6 +119,9 @@ pub struct Host {
     pub cpu_model: String,
     pub cpu_count: u32,
     pub boot_time: i64,
+    /// `systemd-detect-virt`: "kvm", "xen", "lxc", ..., "none" = bare metal (0.6.0+). Absent if unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virt: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]

@@ -8,9 +8,11 @@
 #   check only: sh install.sh --url https://app.vaah.ru --check                     (changes nothing)
 #   self-update: add --auto-update (or --no-auto-update) to install/upgrade. Off unless you ask for it;
 #               without either flag an upgrade keeps the current choice.
+#   remote actions: on by default; add --no-remote-actions to turn them off (--remote-actions turns them
+#               back on). Without either flag an upgrade keeps the current setting.
 set -eu
 
-URL=""; TOKEN=""; CONFIG=""; MODE=install; AUTO=""
+URL=""; TOKEN=""; CONFIG=""; MODE=install; AUTO=""; REMOTE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --url) URL="${2%/}"; shift 2 ;;
@@ -18,6 +20,8 @@ while [ $# -gt 0 ]; do
     --config) CONFIG="$2"; shift 2 ;;
     --auto-update) AUTO=true; shift ;;
     --no-auto-update) AUTO=false; shift ;;
+    --remote-actions) REMOTE=true; shift ;;
+    --no-remote-actions) REMOTE=false; shift ;;
     --upgrade) MODE=upgrade; shift ;;
     --uninstall) MODE=uninstall; shift ;;
     --check) MODE=check; shift ;;
@@ -158,6 +162,15 @@ if [ -n "$AUTO" ]; then
     printf 'auto_update = %s\n' "$AUTO" >> "$ETC/agent.toml"
   fi
 fi
+# Remote actions (on by default in the agent). Only an explicit flag changes the stored choice, so an
+# upgrade never removes a "remote_actions = false" the admin set.
+if [ -n "$REMOTE" ]; then
+  if grep -q '^remote_actions *=' "$ETC/agent.toml"; then
+    sed -i "s/^remote_actions *=.*/remote_actions = $REMOTE/" "$ETC/agent.toml"
+  else
+    printf 'remote_actions = %s\n' "$REMOTE" >> "$ETC/agent.toml"
+  fi
+fi
 UPD=/etc/systemd/system/vaahapp-agent-update
 if grep -q '^auto_update *= *true' "$ETC/agent.toml"; then
   # Separate oneshot unit: it must replace /usr/local/bin/vaahapp-agent, which the hardened main
@@ -202,6 +215,11 @@ systemctl restart vaahapp-agent
 if [ "$AUTO_ON" = 1 ]; then
   systemctl enable --now vaahapp-agent-update.timer >/dev/null 2>&1
   echo "self-update: on (daily, signed releases only; turn off with --upgrade --no-auto-update)"
+fi
+if grep -q '^remote_actions *= *false' "$ETC/agent.toml"; then
+  echo "remote actions: off (turn on with --upgrade --remote-actions)"
+else
+  echo "remote actions: on (signed, owner-confirmed; turn off with --upgrade --no-remote-actions)"
 fi
 "$BIN" --version
 "$BIN" --test --config "$ETC/agent.toml" || { echo "agent installed but the test report failed (see above)" >&2; exit 1; }

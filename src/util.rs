@@ -35,15 +35,31 @@ pub fn which(name: &str) -> Option<String> {
 /// Runs a command and returns its stdout. `None` on spawn failure or timeout (the child is killed).
 /// A non-zero exit still returns stdout, because some tools (yum check-update) use exit codes as data.
 pub fn run(cmd: &str, args: &[&str], timeout: Duration) -> Option<(i32, String)> {
+    spawn_wait(cmd, args, timeout, false)
+}
+
+/// Like `run`, but stderr is captured too (appended to stdout): for actions whose error text matters.
+pub fn run_all_output(cmd: &str, args: &[&str], timeout: Duration) -> Option<(i32, String)> {
+    spawn_wait(cmd, args, timeout, true)
+}
+
+fn spawn_wait(cmd: &str, args: &[&str], timeout: Duration, with_stderr: bool) -> Option<(i32, String)> {
     let mut child = Command::new(cmd)
         .args(args)
         .env("LC_ALL", "C")
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if with_stderr { Stdio::piped() } else { Stdio::null() })
         .spawn()
         .ok()?;
+    let err_reader = child.stderr.take().map(|mut e| {
+        thread::spawn(move || {
+            let mut s = String::new();
+            let _ = e.read_to_string(&mut s);
+            s
+        })
+    });
     let mut out = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut s = String::new();
@@ -54,7 +70,10 @@ pub fn run(cmd: &str, args: &[&str], timeout: Duration) -> Option<(i32, String)>
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let s = reader.join().unwrap_or_default();
+                let mut s = reader.join().unwrap_or_default();
+                if let Some(e) = err_reader {
+                    s.push_str(&e.join().unwrap_or_default());
+                }
                 return Some((status.code().unwrap_or(-1), s));
             }
             Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(50)),

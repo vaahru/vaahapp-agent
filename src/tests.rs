@@ -57,7 +57,7 @@ fn resolver_v4_first() {
 #[test]
 fn signed_endpoint_list() {
 	let now = 1_792_900_000;
-	assert_eq!(endpoints::verify(SIGNED, TEST_PUB, now).unwrap(), vec!["https://app.vaah.ru", "https://relay.vaah.ru"]);
+	assert_eq!(endpoints::verify(SIGNED, TEST_PUB, now).unwrap().endpoints, vec!["https://app.vaah.ru", "https://relay.vaah.ru"]);
 	// Wrong key (the real one) must reject a list signed by the test key.
 	assert!(endpoints::verify(SIGNED, endpoints::PUBLIC_KEY, now).is_err());
 	// Tampered payload: swap one character.

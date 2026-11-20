@@ -5,6 +5,9 @@
 //! below, the list has not expired, and every endpoint is https. A tampered or stale file is ignored,
 //! and the configured `url` is always tried first, so the list can add routes but never remove the
 //! one the admin configured.
+//!
+//! Since 0.6.0 the list may also carry `actions_key`, the public key that remote actions must be
+//! signed with (actions.rs). It is trusted only because the list itself verifies.
 
 use base64::Engine;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
@@ -30,6 +33,27 @@ struct Payload {
     v: u32,
     expires: i64,
     endpoints: Vec<String>,
+    /// Public half of the remote-actions key (0.6.0+): base64 of 32 bytes. Optional.
+    #[serde(default)]
+    actions_key: Option<String>,
+}
+
+/// A verified endpoint list.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct List {
+    pub endpoints: Vec<String>,
+    /// Verified ed25519 public key for remote actions (base64), if the list carries a valid one.
+    pub actions_key: Option<String>,
+}
+
+/// True only for base64 of exactly 32 bytes that is a valid ed25519 public key.
+pub fn valid_key(b64: &str) -> bool {
+    base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()
+        .and_then(|k| <[u8; 32]>::try_from(k).ok())
+        .map(|k| VerifyingKey::from_bytes(&k).is_ok())
+        .unwrap_or(false)
 }
 
 /// Checks a `{"payload": b64, "sig": b64}` document against the public key and returns the payload
@@ -50,8 +74,9 @@ pub fn verify_signed(raw: &str, public_key_b64: &str) -> Result<Vec<u8>, String>
     Ok(payload)
 }
 
-/// Verifies a signed list and returns its endpoints (trailing slashes trimmed).
-pub fn verify(raw: &str, public_key_b64: &str, now: i64) -> Result<Vec<String>, String> {
+/// Verifies a signed list and returns its endpoints (trailing slashes trimmed) and the actions key.
+/// A malformed `actions_key` is dropped (logged) but does not invalidate the endpoints.
+pub fn verify(raw: &str, public_key_b64: &str, now: i64) -> Result<List, String> {
     let payload = verify_signed(raw, public_key_b64)?;
     let p: Payload = serde_json::from_slice(&payload).map_err(|e| format!("bad payload: {e}"))?;
     if p.v != 1 {
@@ -69,11 +94,20 @@ pub fn verify(raw: &str, public_key_b64: &str, now: i64) -> Result<Vec<String>, 
     if list.is_empty() {
         return Err("no usable endpoints".into());
     }
-    Ok(list)
+    let actions_key = match p.actions_key.map(|k| k.trim().to_string()) {
+        Some(k) if valid_key(&k) => Some(k),
+        Some(_) => {
+            crate::util::log("endpoint list: actions_key is not a valid ed25519 key, ignored");
+            None
+        }
+        None => None,
+    };
+    Ok(List { endpoints: list, actions_key })
 }
 
-/// Fetches the list (falls back to the cached copy) and returns verified endpoints, or empty.
-pub fn load(agent: &ureq::Agent, url: &str, now: i64) -> Vec<String> {
+/// Fetches the list (falls back to the cached copy) and returns it verified, or an empty list
+/// (no endpoints, no actions key).
+pub fn load(agent: &ureq::Agent, url: &str, now: i64) -> List {
     if !url.is_empty() {
         let fetched = agent
             .get(url)

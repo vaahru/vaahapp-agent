@@ -72,6 +72,11 @@ impl PackagesCollector {
         PackagesCollector { sent_at: 0, sent_mtime: None }
     }
 
+    /// The next collect sends the inventory regardless of schedule.
+    pub fn force(&mut self) {
+        self.sent_at = 0;
+    }
+
     /// Returns the inventory when it is due: first call, daily, or once the package DB changed and
     /// has been quiet for a minute (so a running apt upgrade is not reported half-way).
     pub fn collect(&mut self) -> Option<Packages> {
