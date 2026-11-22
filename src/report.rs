@@ -41,6 +41,9 @@ pub struct Report {
     /// Top CPU consumers since the previous report (collect/top.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top: Option<Top>,
+    /// Relay pool health (collect/relays.rs, 0.7.0+): all pools, only when a pool has a new check result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays: Option<Vec<RelayPool>>,
     /// Remote actions on in agent.toml AND a verified actions key held (0.6.0+). Set by main.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_actions: Option<bool>,
@@ -81,6 +84,33 @@ pub struct TopProc {
     pub n: u32,
     pub cpu_pct: f64,
     pub mem_mb: u64,
+}
+
+/// One relay pool profile (relaypool kit, /var/lib/vaah-relaypool/<profile>/health.json). `ts` = when its
+/// health check ran; `ok` relays passed out of `total`; below `min_healthy` the pool is low.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RelayPool {
+    pub profile: String,
+    pub ts: i64,
+    #[serde(default)]
+    pub engine: String,
+    pub min_healthy: u32,
+    pub ok: u32,
+    pub total: u32,
+    pub relays: Vec<Relay>,
+}
+
+/// One relay: display name, host:port, passed the last check, response time, last time it passed.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Relay {
+    pub name: String,
+    #[serde(default)]
+    pub addr: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok: Option<i64>,
 }
 
 /// A domain this server's web server is configured for. server: nginx | apache | caddy.

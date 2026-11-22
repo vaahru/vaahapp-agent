@@ -34,6 +34,7 @@ This repository exists so you can see exactly what the agent does on your machin
 | Security baseline audit (see below) | see below | every 6 h |
 | Hostname, OS, kernel, CPU model and count, boot time, virtualization type (`kvm`, `lxc`, `none` = bare metal…) | `/proc`, `/etc/os-release`, `systemd-detect-virt` | start, daily, on change |
 | Websites: domain names your web servers are configured for, which web server (nginx / Apache / Caddy), TLS on/off | `/etc/nginx/nginx.conf`, Apache's main config (`apache2.conf` / `httpd.conf`) and the files they include, `/etc/caddy/Caddyfile` and Caddyfiles mounted into running Caddy containers (`docker inspect`). Read only; nothing is executed | checked every 30 min, sent when changed and daily |
+| Relay pools (0.7.0+, only where the relaypool kit runs): per relay its display name, host:port, passed the last check, response time, last success | `/var/lib/vaah-relaypool/*/health.json`, read only | when a pool has a new check (about every 5 min) |
 | Top 8 systemd services by CPU since the last report, with their memory (0.5.0+) | cgroups: `cpu.stat` / `memory.current` (v2) or `cpuacct.usage` / `memory.usage_in_bytes` (v1) | every report |
 | **Opt-in** (`top_processes = true`): top 5 processes by CPU, grouped by process name and owner, with count and memory (0.5.0+) | `/proc/<pid>/stat` (the short `comm` name only) and the file owner of `/proc/<pid>` | every report |
 

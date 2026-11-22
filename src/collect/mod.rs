@@ -7,6 +7,7 @@ pub mod disk;
 pub mod docker;
 pub mod net;
 pub mod packages;
+pub mod relays;
 pub mod security;
 pub mod sites;
 pub mod sys;
@@ -27,6 +28,7 @@ pub struct Collector {
     audit: audit::AuditCollector,
     sites: sites::SitesCollector,
     top: top::TopCollector,
+    relays: relays::RelaysCollector,
     extra_units: Vec<String>,
     interval: u64,
     host_at: i64,
@@ -44,6 +46,7 @@ impl Collector {
             audit: audit::AuditCollector::new(),
             sites: sites::SitesCollector::new(cfg.discover_sites),
             top: top::TopCollector::new(cfg.top_processes),
+            relays: relays::RelaysCollector::new(),
             extra_units: cfg.services.clone(),
             interval: cfg.interval,
             host_at: 0,
@@ -98,6 +101,7 @@ impl Collector {
             audit: self.audit.collect(),
             sites: self.sites.collect(),
             top,
+            relays: self.relays.collect(),
             remote_actions: None, // set by main.rs
             action_results: None,
         }

@@ -64,6 +64,12 @@ self-update is switched on (both since 0.3.0).
   `units`: up to 8 systemd services (plus `user.slice`), busiest first, idle (< 0.1 %) ones left out.
   `procs`: only with `top_processes = true` in agent.toml; up to 5 groups of processes with the same name
   (`comm`, max 15 chars) and owner. Never command lines.
+- `relays` (0.7.0+): relay pool health from the relaypool kit (`/var/lib/vaah-relaypool/<profile>/health.json`,
+  checked by the kit every 5 min). Absent on hosts without a pool. Sent with the first report after a pool has a
+  newer check (all pools then), so each check arrives once. Max 10 pools × 100 relays, text cut at 120 chars.
+  `[{"profile": "superon", "ts": 1763820000, "engine": "xray", "min_healthy": 2, "ok": 20, "total": 28,
+    "relays": [{"name": "netcup-152.53", "addr": "152.53.88.186:443", "ok": true, "ms": 412, "last_ok": 1763820000}]}]`
+  `ts` = when the pool's check ran; `ms`/`last_ok` absent when unknown. Never keys, UUIDs or links.
 
 - `remote_actions` (0.6.0+): `true` when remote actions are switched on in agent.toml **and** the agent holds
   a verified actions key; the server offers actions only to such agents. Sent in every report.

@@ -27,6 +27,8 @@ mod tests_sites;
 mod tests_actions;
 #[cfg(test)]
 mod tests_top;
+#[cfg(test)]
+mod tests_relays;
 
 use std::thread;
 use std::time::{Duration, Instant};
