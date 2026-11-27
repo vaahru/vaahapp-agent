@@ -60,7 +60,9 @@ self-update is switched on (both since 0.3.0).
   0.8.0+: `"primary": "example.com"` on every entry, the main domain of the name's group. A group is the names
   of one content block (nginx `server`, Apache `VirtualHost`, Caddy site), joined with other blocks that share a
   name and with blocks that redirect as a whole to a domain configured here. Blocks that only redirect to the same
-  host (http → https) or answer with a bare status join nothing. Main = fewest labels, then shortest, then
+  host (http → https) or answer with a bare status join nothing. 0.8.1+: when an nginx block proxies to a local port
+  that other nginx blocks listen on (CloudPanel: :443 → 127.0.0.1:8080), its names that no block on that port lists
+  are served by another site and are not joined. Main = fewest labels, then shortest, then
   alphabetical, among the group's content names. `primary == domain` for main names; absent from older agents.
 - `top` (0.5.0+): CPU consumers since the previous report, CPU % of the whole machine (same scale as
   `sys.cpu_pct`), memory in MB. Absent in the first report and when neither cgroups nor `/proc` can be read.
