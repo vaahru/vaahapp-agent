@@ -161,3 +161,35 @@ fn across_servers_and_primary_rank() {
         vec!["b.example.com>b.example.com", "cdn.b.example.com>b.example.com", "www.b.example.com>b.example.com"]
     );
 }
+
+#[test]
+fn cloudpanel_two_tier_front_and_backend() {
+    // Server 6 (2026-11-27): the :443 front block lists 2026.kamatrucks.ru, but the :8080 backend block does
+    // not, so nginx serves it from the default :8080 block (another site). It must be a main name.
+    let conf = r#"
+server { listen 443 ssl; server_name www.kamatrucks.ru; return 301 https://kamatrucks.ru$request_uri; }
+server {
+  listen 80; listen [::]:80; listen 443 ssl; listen [::]:443 ssl;
+  server_name kamatrucks.ru 2026.kamatrucks.ru www1.kamatrucks.ru;
+  location ~ /.well-known { allow all; }
+  location / { proxy_pass http://127.0.0.1:8080; }
+}
+server { listen 8080; listen [::]:8080; server_name kamatrucks.ru www1.kamatrucks.ru; root /home/k/htdocs; }
+server { listen 443 ssl; server_name 3d.example.ru; location / { proxy_pass http://127.0.0.1:8080; } }
+server { listen 8080; server_name 3d.example.ru; root /home/3d/htdocs; }
+# Proxy to a local app that is not an nginx block: names stay together.
+server { listen 443 ssl; server_name app.example.ru www.app.example.ru; location / { proxy_pass http://127.0.0.1:3000; } }
+"#;
+    assert_eq!(
+        groups(sites::nginx_blocks(conf)),
+        vec![
+            "2026.kamatrucks.ru>2026.kamatrucks.ru",
+            "3d.example.ru>3d.example.ru",
+            "app.example.ru>app.example.ru",
+            "kamatrucks.ru>kamatrucks.ru",
+            "www.app.example.ru>app.example.ru",
+            "www.kamatrucks.ru>kamatrucks.ru",
+            "www1.kamatrucks.ru>kamatrucks.ru",
+        ]
+    );
+}

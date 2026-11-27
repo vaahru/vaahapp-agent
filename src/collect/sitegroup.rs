@@ -28,6 +28,10 @@ pub enum Kind {
 pub struct Block {
     pub sites: Vec<Site>,
     pub kind: Kind,
+    /// Ports the block listens on (nginx only).
+    pub ports: Vec<u16>,
+    /// Local port the block proxies to (nginx `proxy_pass http://127.0.0.1:N`), if any.
+    pub proxy_port: Option<u16>,
 }
 
 /// A redirect target URL → Kind: a literal host is Redirect, a variable / relative target is SelfRedirect.
@@ -89,13 +93,24 @@ pub fn group(blocks: Vec<Block>) -> Vec<Site> {
         }
     };
     let ids = |b: &Block| b.sites.iter().map(|s| idx[&s.domain]).collect::<Vec<_>>();
+    // Two-tier setups (CloudPanel: a :443 front block proxies to 127.0.0.1:8080, where backend blocks pick the
+    // site by Host): a front name that no block on that port lists is served by the port's default block,
+    // i.e. by another site. It is not an alias of the front block's other names.
+    let mut on_port: HashMap<u16, HashSet<usize>> = HashMap::new();
+    for b in &blocks {
+        for p in &b.ports {
+            on_port.entry(*p).or_default().extend(ids(b));
+        }
+    }
     let mut content: HashSet<usize> = HashSet::new();
     let mut grouped: HashSet<usize> = HashSet::new();
     for b in blocks.iter().filter(|b| b.kind == Kind::Content) {
         let l = ids(b);
         content.extend(&l);
         grouped.extend(&l);
-        unite(&mut uf, &l);
+        let backend = b.proxy_port.and_then(|p| on_port.get(&p)).filter(|_| !b.ports.contains(&b.proxy_port.unwrap_or(0)));
+        let joined: Vec<usize> = l.into_iter().filter(|i| backend.map_or(true, |s| s.contains(i))).collect();
+        unite(&mut uf, &joined);
     }
     for b in &blocks {
         if let Kind::Redirect(t) = &b.kind {

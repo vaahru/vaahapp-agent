@@ -101,7 +101,7 @@ pub fn parse_blocks(text: &str) -> (Vec<Block>, Vec<String>) {
                     sites.extend(site(host, "caddy", tls));
                 }
                 cur = Some(blocks.len());
-                blocks.push(Block { sites, kind: Kind::Content });
+                blocks.push(Block { sites, kind: Kind::Content, ..Default::default() });
             }
         }
         depth = (depth + line.matches('{').count() as i32 - line.matches('}').count() as i32).max(0);

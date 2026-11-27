@@ -190,6 +190,34 @@ struct NgBlock {
     /// `location / { return 30x URL; }`
     root_location_redirect: Option<Kind>,
     content: bool,
+    /// Ports from `listen` (80 when a listen has no port).
+    ports: Vec<u16>,
+    /// First `proxy_pass` to this host (127.0.0.1 / localhost / [::1]): the local port it hands requests to.
+    proxy_port: Option<u16>,
+}
+
+/// Port of a `listen` argument: "8080", "[::]:8080", "127.0.0.1:443", "unix:..." (none), "443" ...
+fn listen_port(a: &str) -> Option<u16> {
+    if a.starts_with("unix:") {
+        return None;
+    }
+    let p = a.rsplit(':').next().unwrap_or(a);
+    if p.chars().all(|c| c.is_ascii_digit()) {
+        return p.parse().ok();
+    }
+    // A bare address without a port ("127.0.0.1", "[::]") listens on 80.
+    if a.contains('.') || a.starts_with('[') { Some(80) } else { None }
+}
+
+/// Local port of `proxy_pass http://127.0.0.1:8080/...` (also localhost, [::1]); None for anything else.
+fn local_proxy_port(url: &str) -> Option<u16> {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let hostport = rest.split('/').next()?;
+    let (host, port) = hostport.rsplit_once(':')?;
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return None;
+    }
+    port.parse().ok()
 }
 
 /// Kind of an nginx `return` statement's arguments: `return 301 URL`, `return URL`, `return 404`.
@@ -248,7 +276,7 @@ pub fn nginx_blocks(conf: &str) -> Vec<Block> {
                         _ => Kind::Content,
                     };
                     let sites = b.names.iter().filter_map(|n| site(n, "nginx", b.tls)).collect();
-                    out.push(Block { sites, kind });
+                    out.push(Block { sites, kind, ports: b.ports, proxy_port: b.proxy_port });
                 }
                 stack.pop();
                 stmt.clear();
@@ -262,6 +290,14 @@ pub fn nginx_blocks(conf: &str) -> Vec<Block> {
                     let in_acme = inner.iter().any(|s| s.iter().any(|w| w.contains("/.well-known")));
                     if NGINX_CONTENT.contains(&key) && !in_acme {
                         b.content = true;
+                    }
+                    if key == "proxy_pass" && !in_acme && b.proxy_port.is_none() {
+                        b.proxy_port = args.first().and_then(|u| local_proxy_port(u));
+                    }
+                    if key == "listen" && inner.is_empty() {
+                        if let Some(p) = args.first().and_then(|a| listen_port(a)) {
+                            b.ports.push(p);
+                        }
                     }
                     if inner.is_empty() {
                         match key {
@@ -307,7 +343,7 @@ pub fn apache_blocks(text: &str) -> Vec<Block> {
         } else if low.starts_with("</virtualhost") {
             if let Some((names, tls, redirect, _, proxy)) = cur.take() {
                 let kind = redirect.filter(|_| !proxy).unwrap_or_default();
-                blocks.push(Block { sites: names.iter().filter_map(|n| site(n, "apache", tls)).collect(), kind });
+                blocks.push(Block { sites: names.iter().filter_map(|n| site(n, "apache", tls)).collect(), kind, ..Default::default() });
             }
         } else if let Some((names, tls, redirect, cond, proxy)) = cur.as_mut() {
             let w: Vec<&str> = l.split_whitespace().collect();
