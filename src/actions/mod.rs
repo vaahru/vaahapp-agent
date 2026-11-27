@@ -55,6 +55,8 @@ pub enum Action {
     Restart { unit: String },
     Updates,
     Refresh,
+    /// Benchmark (0.8.0+): `tests` from disk / cpu / net, run by `--bench` in a transient unit.
+    Bench { tests: Vec<String> },
 }
 
 /// An `updates` run in progress (transient unit), polled on later cycles.
@@ -89,6 +91,8 @@ pub struct Actions {
     server: String,
     path: String,
     st: State,
+    /// agent.toml path, passed on to `--bench` runs.
+    pub config: String,
 }
 
 /// Hex of the first 16 bytes of sha256(token): how an action names the server it is meant for.
@@ -122,7 +126,7 @@ impl Actions {
             }),
             Err(_) => State::default(),
         };
-        Actions { enabled, key: None, server: server_id(token), path: path.to_string(), st }
+        Actions { enabled, key: None, server: server_id(token), path: path.to_string(), st, config: crate::config::DEFAULT_PATH.to_string() }
     }
 
     /// The verified actions key from the endpoint list (None = no list, or a list without one).
@@ -227,6 +231,17 @@ impl Actions {
                     return Err((id, "unit not allowed (not in the reported services or failed units)".into()));
                 }
                 Action::Restart { unit: unit.to_string() }
+            }
+            "bench" => {
+                let list: Vec<String> = a
+                    .get("tests")
+                    .and_then(|v| v.as_array())
+                    .ok_or((id, "bad args: tests".to_string()))?
+                    .iter()
+                    .map(|t| t.as_str().unwrap_or("?").to_string())
+                    .collect();
+                let tests = crate::bench::parse_tests(&list).map_err(|e| (id, format!("bad args: {e}")))?;
+                Action::Bench { tests }
             }
             k => return Err((id, format!("unknown kind {k:?}"))),
         };

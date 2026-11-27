@@ -57,6 +57,11 @@ self-update is switched on (both since 0.3.0).
 - `sites` (0.4.0+, unless `discover_sites = false`): the websites the nginx / Apache / Caddy config files mention, e.g.
   `[{"domain": "example.com", "server": "nginx", "tls": true, "wildcard": false}]`. Present only when the
   list changed and once a day; the server replaces its copy with each list it receives (`[]` = none).
+  0.8.0+: `"primary": "example.com"` on every entry, the main domain of the name's group. A group is the names
+  of one content block (nginx `server`, Apache `VirtualHost`, Caddy site), joined with other blocks that share a
+  name and with blocks that redirect as a whole to a domain configured here. Blocks that only redirect to the same
+  host (http → https) or answer with a bare status join nothing. Main = fewest labels, then shortest, then
+  alphabetical, among the group's content names. `primary == domain` for main names; absent from older agents.
 - `top` (0.5.0+): CPU consumers since the previous report, CPU % of the whole machine (same scale as
   `sys.cpu_pct`), memory in MB. Absent in the first report and when neither cgroups nor `/proc` can be read.
   `{"units": [{"name": "php8.4-fpm.service", "cpu_pct": 78.2, "mem_mb": 375}],
@@ -78,6 +83,14 @@ self-update is switched on (both since 0.3.0).
   States: `scheduled` (reboot timer set), `running` (updates started), `done`, `failed`, `rejected`
   (refused before running: bad signature, wrong server, expired, unknown kind, disabled, unit not allowed).
   The agent keeps a result until a report carrying it is accepted (200); the server ignores repeats.
+- `bench` (0.8.0+): one benchmark run, finished or in progress. The oldest finished run first, else the run in
+  progress (sent in every report while it runs). Never spooled: the file stays in `/var/lib/vaahapp/bench/`
+  until a report carrying it gets a 200, so a finished run arrives once or is repeated, never lost.
+  `{"id": "42", "state": "done", "started": 1795000000, "finished": 1795000700, "tests": ["disk", "cpu"],
+    "yabs": {<YABS JSON: version, time, os, net, cpu, mem, ip_info?, fio?, iperf?, geekbench?, runtime>}}`
+  `state`: `running` | `done` | `failed` (`msg` says why; a run without a result after 1 h, or whose process
+  died, is `failed`). `id`: the action id for dashboard runs, `install-<unix>` for install runs, `manual-<unix>`
+  by hand. `yabs` up to 256 KB, only when `done`.
 
 ## Response
 - `200 {"ok": true, "accepted": N}`, since 0.6.0 optionally `"actions": [Signed, ...]` (max 10).
@@ -110,5 +123,10 @@ Reports pass Cloudflare and relays that terminate TLS, so an action is trusted o
     --security` or `yum -y update --security`. Result `running`, then `done` / `failed` once the unit ends
     (`systemctl show -p ActiveState,Result,ExecMainStatus`). Then packages + security are re-collected.
   - `refresh` `{}`: the next report carries `host`, `packages`, `audit` and refreshed `security` → `done`.
+  - `bench` `{"tests": ["disk", "cpu", "net"]}` (0.8.0+, at least one of those): `systemd-run
+    --unit=vaahapp-bench-<id> -p Nice=10 vaahapp-agent --bench --id <id> --tests <list> --config <path>`.
+    Result `running` (or `failed` when a benchmark is already running); the outcome arrives as `bench` with the
+    same id. fio / iperf3 come from `<endpoint>/dl/bench/{fio,iperf3}_{x64,aarch64}`, checked against SHA-256
+    values compiled into the agent.
 - Switch: `remote_actions = true|false` in `/etc/vaahapp/agent.toml`, default `true`; `install.sh
   --no-remote-actions` writes `false`. The dashboard cannot change it.

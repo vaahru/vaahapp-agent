@@ -50,6 +50,9 @@ pub struct Report {
     /// Undelivered action results, oldest first, max 20 (actions.rs). Set by main.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_results: Option<Vec<ActionResult>>,
+    /// A benchmark run, finished or in progress (bench/mod.rs, 0.8.0+). Set by main.rs; never spooled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench: Option<crate::bench::Bench>,
 }
 
 /// Outcome of one remote action. state: scheduled | running | done | failed | rejected.
@@ -114,12 +117,16 @@ pub struct Relay {
 }
 
 /// A domain this server's web server is configured for. server: nginx | apache | caddy.
+/// `primary` (0.8.0+): the main domain of the group of config blocks this name belongs to (aliases in
+/// one block, blocks sharing a name, redirect-only blocks); equal to `domain` for a group's main name.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Site {
     pub domain: String,
     pub server: String,
     pub tls: bool,
     pub wildcard: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<String>,
 }
 
 /// Installed packages. `items` = [name, version, source package, source version].

@@ -50,9 +50,50 @@ pub fn execute(a: &mut Actions, id: u64, action: Action, now: i64) -> Force {
             }
             Err(e) => ("failed".into(), e),
         },
+        // The server closes a bench action from the `bench` report entry; the result here says it started.
+        Action::Bench { tests } => match bench(id, &tests, &a.config) {
+            Ok(unit) => ("running".into(), format!("started {unit} ({})", tests.join(", "))),
+            Err(e) => ("failed".into(), e),
+        },
     };
     a.push_result(id, &state, &msg, now);
     force
+}
+
+/// The agent binary for a `--bench` run (the installed path; current_exe as a fallback).
+fn agent_bin() -> String {
+    if std::path::Path::new(crate::update::BIN).exists() {
+        return crate::update::BIN.into();
+    }
+    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| crate::update::BIN.into())
+}
+
+/// Starts `vaahapp-agent --bench` in its own transient unit: outside the agent's CPU / memory caps.
+fn bench(id: u64, tests: &[String], config: &str) -> Result<String, String> {
+    if let Some(b) = crate::bench::running_now() {
+        return Err(format!("a benchmark is already running ({})", b.id));
+    }
+    let (_, sr) = tools()?;
+    let unit = format!("vaahapp-bench-{id}");
+    let args = [
+        format!("--unit={unit}"),
+        "-p".into(),
+        "Nice=10".into(),
+        agent_bin(),
+        "--bench".into(),
+        "--id".into(),
+        id.to_string(),
+        "--tests".into(),
+        tests.join(","),
+        "--config".into(),
+        config.to_string(),
+    ];
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    match run_all_output(&sr, &argv, SYSTEMD_TIMEOUT) {
+        Some((0, _)) => Ok(format!("{unit}.service")),
+        Some((c, out)) => Err(format!("systemd-run exit {c}: {}", first_line(&out))),
+        None => Err("systemd-run did not answer".into()),
+    }
 }
 
 fn reboot(delay: i64, now: i64) -> (String, String) {

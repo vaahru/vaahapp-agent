@@ -2,6 +2,7 @@
 //! are appended as JSON lines and re-sent oldest first.
 
 use crate::actions::{Signed, PER_RESPONSE};
+use crate::bench::Bench;
 use crate::report::{ActionResult, Report};
 use serde::Deserialize;
 use crate::util::{log, now};
@@ -45,6 +46,8 @@ pub struct Sender {
     inbox: Vec<Signed>,
     /// Action results carried by reports that got a 200, taken by main.rs.
     delivered: Vec<ActionResult>,
+    /// Benchmark entries carried by reports that got a 200, taken by main.rs.
+    delivered_bench: Vec<Bench>,
 }
 
 /// `200 {"ok": true, "accepted": N, "actions": [...]}`. Only `actions` matters to the agent.
@@ -93,6 +96,7 @@ impl Sender {
             spool: spool.to_string(),
             inbox: Vec::new(),
             delivered: Vec::new(),
+            delivered_bench: Vec::new(),
         }
     }
 
@@ -106,10 +110,16 @@ impl Sender {
         std::mem::take(&mut self.delivered)
     }
 
+    /// Benchmark entries delivered (HTTP 200) since the last call.
+    pub fn take_delivered_bench(&mut self) -> Vec<Bench> {
+        std::mem::take(&mut self.delivered_bench)
+    }
+
     fn accepted(&mut self, reports: &[Report], actions: Vec<Signed>) {
         self.inbox.extend(actions);
         for r in reports {
             self.delivered.extend(r.action_results.iter().flatten().cloned());
+            self.delivered_bench.extend(r.bench.iter().cloned());
         }
     }
 
@@ -214,8 +224,10 @@ impl Sender {
                 log(&format!("send failed on all endpoints, spooled: {e}"));
                 // Action results stay in actions.json and ride on the next live report, so the spooled
                 // copy does not need them (keeps the spool small, avoids 1440 copies after an outage).
+                // Same for a benchmark entry: its file stays in /var/lib/vaahapp/bench until delivered.
                 let mut report = report;
                 report.action_results = None;
+                report.bench = None;
                 self.append(&report);
             }
             Outcome::Drop(e) => log(&format!("report rejected: {e}")),

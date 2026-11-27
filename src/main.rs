@@ -8,9 +8,11 @@
 //!   vaahapp-agent --sites                              print the websites found in nginx/Apache/Caddy configs
 //!   vaahapp-agent --top                                print the top services and processes by CPU (5 s sample)
 //!   vaahapp-agent --self-update                        install a newer signed release (only if auto_update = true)
+//!   vaahapp-agent --bench [--tests disk,cpu,net] [--id X]  run the YABS benchmark; the service sends the result
 //!   vaahapp-agent --version
 
 mod actions;
+mod bench;
 mod collect;
 mod config;
 mod endpoints;
@@ -29,6 +31,10 @@ mod tests_actions;
 mod tests_top;
 #[cfg(test)]
 mod tests_relays;
+#[cfg(test)]
+mod tests_bench;
+#[cfg(test)]
+mod tests_sitegroup;
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -54,7 +60,11 @@ fn main() {
     if args.iter().any(|a| a == "--sites") {
         // Exactly what website discovery would send (even if discover_sites = false in the config).
         for s in collect::sites::discover() {
-            println!("{:<40} {:<7} {}{}", s.domain, s.server, if s.tls { "tls" } else { "-" }, if s.wildcard { " wildcard" } else { "" });
+            let under = match &s.primary {
+                Some(p) if *p != s.domain => format!(" (alias of {p})"),
+                _ => String::new(),
+            };
+            println!("{:<40} {:<7} {}{}{under}", s.domain, s.server, if s.tls { "tls" } else { "-" }, if s.wildcard { " wildcard" } else { "" });
         }
         return;
     }
@@ -128,6 +138,7 @@ fn main() {
     urls.extend(cfg.urls.iter().filter(|u| **u != cfg.url).cloned());
     let mut sender = send::Sender::new(urls, &cfg.token, &cfg.spool);
     let mut actions = actions::Actions::new(cfg.remote_actions, &cfg.token, actions::STATE);
+    actions.config = path.clone();
     let mut endpoints_at = util::now();
     let list = endpoints::load(&sender.agent, &cfg.endpoints_url, endpoints_at);
     actions.set_key(list.actions_key);
@@ -143,6 +154,49 @@ fn main() {
             Ok(msg) => util::log(&format!("self-update: {msg}")),
             Err(e) => {
                 util::log(&format!("self-update failed: {e}"));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.iter().any(|a| a == "--bench") {
+        let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned());
+        let list = opt("--tests").unwrap_or_else(|| "disk,cpu".into());
+        let tests = match bench::parse_tests(&list.split(',').collect::<Vec<_>>()) {
+            Ok(t) => t,
+            Err(e) => {
+                println!("--tests: {e} (use disk, cpu, net)");
+                std::process::exit(2);
+            }
+        };
+        let id = opt("--id").unwrap_or_else(|| format!("manual-{}", util::now()));
+        if !bench::valid_id(&id) {
+            println!("--id: letters, digits and '-' only, at most 40");
+            std::process::exit(2);
+        }
+        if let Some(b) = bench::running_now() {
+            println!("a benchmark is already running ({})", b.id);
+            std::process::exit(1);
+        }
+        let b = bench::run(&id, &tests, &sender.agent, &sender.ordered());
+        match (&b.state[..], &b.yabs) {
+            ("done", Some(v)) => {
+                let s = bench::parse::summary(v);
+                println!("done: {}", tests.join(", "));
+                if let (Some(v), Some(a), Some(m)) = (s.gb_version, s.gb_single, s.gb_multi) {
+                    println!("geekbench {v}: single {a}, multi {m} {}", s.gb_url.unwrap_or_default());
+                }
+                if let (Some(i), Some(m)) = (s.disk_4k_iops, s.disk_4k_mbps) {
+                    println!("disk 4k: {i} IOPS, {m} MB/s (read+write)");
+                }
+                if s.net_results > 0 {
+                    println!("network: {} iperf3 results", s.net_results);
+                }
+                println!("the running agent sends the full result with its next report");
+            }
+            _ => {
+                println!("failed: {}", b.msg.unwrap_or_default());
                 std::process::exit(1);
             }
         }
@@ -190,8 +244,12 @@ fn main() {
         r.auto_update = Some(cfg.auto_update);
         r.remote_actions = Some(actions.active());
         r.action_results = actions.pending_results();
+        r.bench = bench::pending(bench::DIR, util::now());
         sender.deliver(r);
         actions.ack(&sender.take_delivered());
+        for b in sender.take_delivered_bench() {
+            bench::ack(bench::DIR, &b);
+        }
         let incoming = sender.take_actions();
         if !incoming.is_empty() {
             let units = collector.known_units();

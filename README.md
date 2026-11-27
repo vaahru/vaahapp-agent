@@ -11,7 +11,7 @@ This repository exists so you can see exactly what the agent does on your machin
 - **Outbound only**: it opens no listening port.
 - **No remote shell**: it never runs a command string from the server. It can run only a short, fixed
   list of actions compiled into the binary (reboot, cancel a reboot, restart a service, install security
-  updates, refresh data), each signed by the vaahapp server and confirmed by you with 2FA in the
+  updates, refresh data, run a benchmark), each signed by the vaahapp server and confirmed by you with 2FA in the
   dashboard. On by default; `remote_actions = false` turns it off, and the dashboard cannot turn it back
   on (see [Remote actions](#remote-actions)). Apart from those actions it changes nothing on your server
   except its own files in `/var/lib/vaahapp`.
@@ -33,7 +33,7 @@ This repository exists so you can see exactly what the agent does on your machin
 | Installed package names and versions, for the CVE scan | `dpkg-query -W` / `rpm -qa` | daily, and after packages change |
 | Security baseline audit (see below) | see below | every 6 h |
 | Hostname, OS, kernel, CPU model and count, boot time, virtualization type (`kvm`, `lxc`, `none` = bare metal…) | `/proc`, `/etc/os-release`, `systemd-detect-virt` | start, daily, on change |
-| Websites: domain names your web servers are configured for, which web server (nginx / Apache / Caddy), TLS on/off | `/etc/nginx/nginx.conf`, Apache's main config (`apache2.conf` / `httpd.conf`) and the files they include, `/etc/caddy/Caddyfile` and Caddyfiles mounted into running Caddy containers (`docker inspect`). Read only; nothing is executed | checked every 30 min, sent when changed and daily |
+| Websites: domain names your web servers are configured for, which web server (nginx / Apache / Caddy), TLS on/off, and (0.8.0+) the main domain each name is grouped under (names of one config block, or a block that only redirects to another domain here) | `/etc/nginx/nginx.conf`, Apache's main config (`apache2.conf` / `httpd.conf`) and the files they include, `/etc/caddy/Caddyfile` and Caddyfiles mounted into running Caddy containers (`docker inspect`). Read only; nothing is executed | checked every 30 min, sent when changed and daily |
 | Relay pools (0.7.0+, only where the relaypool kit runs): per relay its display name, host:port, passed the last check, response time, last success | `/var/lib/vaah-relaypool/*/health.json`, read only | when a pool has a new check (about every 5 min) |
 | Top 8 systemd services by CPU since the last report, with their memory (0.5.0+) | cgroups: `cpu.stat` / `memory.current` (v2) or `cpuacct.usage` / `memory.usage_in_bytes` (v1) | every report |
 | **Opt-in** (`top_processes = true`): top 5 processes by CPU, grouped by process name and owner, with count and memory (0.5.0+) | `/proc/<pid>/stat` (the short `comm` name only) and the file owner of `/proc/<pid>` | every report |
@@ -41,8 +41,9 @@ This repository exists so you can see exactly what the agent does on your machin
 **Never collected:** file contents, environment variables, process command lines, user names (except the
 names of extra UID-0 accounts or accounts without a password, when the audit finds them, and the owners of
 the top processes when you turn on `top_processes`), passwords, keys, logs, or your website data. Website discovery reads your web server configuration to find the
-`server_name` / `ServerName` / site addresses, but sends **only the domain names, the web server and TLS
-on/off**: no paths, upstreams, certificates or other settings. Turn it off with `discover_sites = false`.
+`server_name` / `ServerName` / site addresses, but sends **only the domain names, the web server, TLS
+on/off and each name's main domain**: no paths, upstreams, certificates or other settings. Turn it off
+with `discover_sites = false`.
 
 The exact payload is documented in [PROTOCOL.md](PROTOCOL.md). To see it yourself:
 
@@ -95,7 +96,8 @@ curl -fsSL https://app.vaah.ru/install.sh | sudo sh -s -- --url https://app.vaah
 - writes `/etc/vaahapp/agent.toml` (mode 600)
 - installs and starts the `vaahapp-agent` systemd service, then sends a test report
 
-Upgrade: `--upgrade`. Remove everything: `--uninstall`.
+Upgrade: `--upgrade`. Remove everything: `--uninstall`. Add `--bench` (or `--bench=full`) to run the
+[benchmark](#benchmark) once in the background after the install.
 
 ### Self-update (opt-in)
 
@@ -164,6 +166,7 @@ From the dashboard you can ask the agent to do one of these things ([`src/action
 | Restart a service | `systemctl restart <unit>`, only for a `.service` the agent itself reported in its last report (a key service or a failed unit), never the agent itself |
 | Install security updates | `unattended-upgrade -v` (Debian/Ubuntu), `dnf -y upgrade --security` or `yum -y update --security` (RHEL family), in its own transient unit `vaahapp-updates-<id>` |
 | Refresh data | nothing runs; the next report re-reads host info, packages, the audit and pending updates |
+| Run a benchmark (0.8.0+) | `vaahapp-agent --bench --tests <disk,cpu,net>` in its own transient unit `vaahapp-bench-<id>` (see [Benchmark](#benchmark)) |
 
 That list is compiled into the binary; the server cannot add to it or send a command line. The agent
 runs an action only if all of these hold:
@@ -181,6 +184,26 @@ Remote actions are **on by default**. To turn them off, set `remote_actions = fa
 `/etc/vaahapp/agent.toml` and restart the service, or install / upgrade with `--no-remote-actions`
 (`--remote-actions` turns them back on). The setting lives only in that file: the dashboard cannot change
 it, and an upgrade without either flag keeps your choice.
+
+## Benchmark
+
+`vaahapp-agent --bench` (0.8.0+, [`src/bench/`](src/bench/)) runs
+[YABS](https://github.com/masonr/yet-another-bench-script) (Yet Another Bench Script, v2026-10-31) and
+leaves its JSON result for the service to send. It runs only when you start it: from the dashboard
+(a remote action, confirmed with 2FA), with `--bench` / `--bench=full` on the install command, or by hand.
+
+- The YABS script is compiled into the binary; nothing is downloaded and run as a script.
+- fio 3.43 and iperf3 3.22.1 (YABS's own static builds) come from the vaahapp server's `/dl/bench/` and
+  must match SHA-256 values compiled into the binary. They are kept in `/var/lib/vaahapp/bench/bin`.
+- Tests: `disk` (fio random read/write at 4k, 64k, 512k and 1m on a 2 GB file in `/var/lib/vaahapp`),
+  `cpu` (Geekbench 6, downloaded by YABS from cdn.geekbench.com; Geekbench uploads its result to
+  browser.geekbench.com, where anyone with the link can see it) and `net` (iperf3 to public servers,
+  which can transfer more than 10 GB on a fast port, plus an IP info lookup at ip6.me and ip-api.com).
+  Default: `disk,cpu`.
+- It loads the server for 5 to 15 minutes. It runs at `Nice=10`, is stopped after 45 minutes, and runs
+  in its own transient unit because the main service is capped at 10 % CPU.
+- Sent to vaahapp: YABS's JSON (OS, CPU model, RAM, disk size, fio numbers, Geekbench scores and link,
+  iperf3 speeds; with `net` also ISP, ASN and city of the server's IP).
 
 ## Build
 

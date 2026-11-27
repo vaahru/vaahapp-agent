@@ -8,11 +8,13 @@
 #   check only: sh install.sh --url https://app.vaah.ru --check                     (changes nothing)
 #   self-update: add --auto-update (or --no-auto-update) to install/upgrade. Off unless you ask for it;
 #               without either flag an upgrade keeps the current choice.
+#   benchmark: add --bench (disk + CPU) or --bench=full (also network, can use 10+ GB of traffic) to
+#               run YABS once in the background after the install; the result shows in the dashboard.
 #   remote actions: on by default; add --no-remote-actions to turn them off (--remote-actions turns them
 #               back on). Without either flag an upgrade keeps the current setting.
 set -eu
 
-URL=""; TOKEN=""; CONFIG=""; MODE=install; AUTO=""; REMOTE=""
+URL=""; TOKEN=""; CONFIG=""; MODE=install; AUTO=""; REMOTE=""; BENCH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --url) URL="${2%/}"; shift 2 ;;
@@ -22,6 +24,8 @@ while [ $# -gt 0 ]; do
     --no-auto-update) AUTO=false; shift ;;
     --remote-actions) REMOTE=true; shift ;;
     --no-remote-actions) REMOTE=false; shift ;;
+    --bench) BENCH=disk,cpu; shift ;;
+    --bench=full) BENCH=disk,cpu,net; shift ;;
     --upgrade) MODE=upgrade; shift ;;
     --uninstall) MODE=uninstall; shift ;;
     --check) MODE=check; shift ;;
@@ -224,3 +228,12 @@ fi
 "$BIN" --version
 "$BIN" --test --config "$ETC/agent.toml" || { echo "agent installed but the test report failed (see above)" >&2; exit 1; }
 echo "vaahapp agent running (systemctl status vaahapp-agent)"
+if [ -n "$BENCH" ]; then
+  # Own transient unit: outside the agent's CPU and memory caps; the installer does not wait for it.
+  BU=vaahapp-bench-install-$(date +%s)
+  if systemd-run --unit="$BU" -p Nice=10 "$BIN" --bench --id "${BU#vaahapp-bench-}" --tests "$BENCH" --config "$ETC/agent.toml" >/dev/null 2>&1; then
+    echo "benchmark started ($BENCH), 5-15 min: journalctl -u $BU -f"
+  else
+    echo "benchmark could not be started (systemd-run failed)" >&2
+  fi
+fi

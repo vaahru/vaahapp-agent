@@ -30,4 +30,5 @@ for arch in x86_64 aarch64; do
 done
 echo "$VERSION" > dist/VERSION
 cp install.sh dist/install.sh
+bash bench-bins.sh
 ls -l dist

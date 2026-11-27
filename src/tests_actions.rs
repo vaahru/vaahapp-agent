@@ -230,3 +230,15 @@ fn helpers() {
     assert_eq!(parse_virt("none\n").as_deref(), Some("none"));
     assert_eq!(parse_virt(""), None);
 }
+
+#[test]
+fn bench_kind() {
+    let (sk, pk) = keypair("actions");
+    let mut a = actions("bench", true, &pk);
+    let u = units();
+    let ok = a.check(&action(&sk, 101, "bench", r#"{"tests":["cpu","disk"]}"#), NOW, &u).unwrap().1;
+    assert_eq!(ok, Action::Bench { tests: vec!["disk".into(), "cpu".into()] });
+    assert!(reason(a.check(&action(&sk, 102, "bench", r#"{"tests":["rm"]}"#), NOW, &u)).1.contains("unknown test"));
+    assert!(reason(a.check(&action(&sk, 103, "bench", r#"{"tests":[]}"#), NOW, &u)).1.contains("no tests"));
+    assert!(reason(a.check(&action(&sk, 104, "bench", "{}"), NOW, &u)).1.contains("bad args: tests"));
+}

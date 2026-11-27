@@ -9,6 +9,7 @@ pub mod net;
 pub mod packages;
 pub mod relays;
 pub mod security;
+pub mod sitegroup;
 pub mod sites;
 pub mod sys;
 pub mod systemd;
@@ -104,6 +105,7 @@ impl Collector {
             relays: self.relays.collect(),
             remote_actions: None, // set by main.rs
             action_results: None,
+            bench: None, // set by main.rs
         }
     }
 

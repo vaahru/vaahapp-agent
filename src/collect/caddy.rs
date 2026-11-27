@@ -1,13 +1,15 @@
 //! Caddy part of website discovery (sites.rs): site addresses of the host's /etc/caddy/Caddyfile and
 //! of Caddyfiles bind-mounted into running Caddy containers, following `import` globs.
 
+use super::sitegroup::{redirect_kind, Block, Kind};
 use super::sites::site;
+#[cfg(test)]
 use crate::report::Site;
 use crate::util::{run, which};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub fn discover() -> Vec<Site> {
+pub fn discover() -> Vec<Block> {
     let mut files: Vec<(PathBuf, Vec<(String, String)>)> = vec![];
     if Path::new("/etc/caddy/Caddyfile").exists() {
         files.push((PathBuf::from("/etc/caddy/Caddyfile"), vec![]));
@@ -17,10 +19,10 @@ pub fn discover() -> Vec<Site> {
 }
 
 /// `mounts` maps container paths to host paths when the file belongs to a container.
-fn parse_file(file: &Path, mounts: &[(String, String)], depth: usize) -> Vec<Site> {
+fn parse_file(file: &Path, mounts: &[(String, String)], depth: usize) -> Vec<Block> {
     let Ok(text) = std::fs::read_to_string(file) else { return vec![] };
     let dir = file.parent().unwrap_or(Path::new("/"));
-    let (mut sites, imports) = parse(&text);
+    let (mut sites, imports) = parse_blocks(&text);
     if depth < 3 {
         for imp in imports {
             for f in expand_import(&imp, dir, mounts) {
@@ -31,12 +33,37 @@ fn parse_file(file: &Path, mounts: &[(String, String)], depth: usize) -> Vec<Sit
     sites
 }
 
-/// Sites of one Caddyfile text (top-level site blocks) and its top-level `import` arguments.
-/// Snippets `(name) {`, the global options block `{` and placeholders are skipped.
+/// Flat list (no grouping), used by the parser tests.
+#[cfg(test)]
 pub fn parse(text: &str) -> (Vec<Site>, Vec<String>) {
-    let mut sites = vec![];
+    let (blocks, imports) = parse_blocks(text);
+    (blocks.into_iter().flat_map(|b| b.sites).collect(), imports)
+}
+
+/// `redir [*] <to> [code]` directly in a site block (no matcher) redirects the whole block.
+fn caddy_redir(line: &str) -> Option<Kind> {
+    let mut w = line.split_whitespace();
+    if w.next()? != "redir" {
+        return None;
+    }
+    let mut to = w.next()?;
+    if to == "*" {
+        to = w.next()?;
+    }
+    if to.starts_with('@') || (to.starts_with('/') && w.next().is_some()) {
+        return None;
+    }
+    Some(redirect_kind(to))
+}
+
+/// Site blocks of one Caddyfile text (top level) and its top-level `import` arguments.
+/// Snippets `(name) {`, the global options block `{` and placeholders are skipped.
+pub fn parse_blocks(text: &str) -> (Vec<Block>, Vec<String>) {
+    let mut blocks: Vec<Block> = vec![];
     let mut imports = vec![];
     let mut depth = 0i32;
+    // The site block being read (its index in `blocks`).
+    let mut cur: Option<usize> = None;
     for raw in text.lines() {
         let line = match raw.find('#') {
             Some(i) if i == 0 || raw.as_bytes()[i - 1].is_ascii_whitespace() => &raw[..i],
@@ -46,10 +73,19 @@ pub fn parse(text: &str) -> (Vec<Site>, Vec<String>) {
         if line.is_empty() {
             continue;
         }
+        if depth == 1 {
+            if let (Some(i), Some(k)) = (cur, caddy_redir(line)) {
+                if blocks[i].kind == Kind::Content {
+                    blocks[i].kind = k;
+                }
+            }
+        }
         if depth == 0 {
+            cur = None;
             if let Some(arg) = line.strip_prefix("import ") {
                 imports.push(arg.split_whitespace().next().unwrap_or("").to_string());
             } else if line.ends_with('{') && !line.starts_with('(') && line != "{" {
+                let mut sites = vec![];
                 for a in line.trim_end_matches('{').split([',', ' ']).filter(|a| !a.is_empty()) {
                     let (tls, host) = match (a.strip_prefix("http://"), a.strip_prefix("https://")) {
                         (Some(h), _) => (false, h),
@@ -64,11 +100,13 @@ pub fn parse(text: &str) -> (Vec<Site>, Vec<String>) {
                     };
                     sites.extend(site(host, "caddy", tls));
                 }
+                cur = Some(blocks.len());
+                blocks.push(Block { sites, kind: Kind::Content });
             }
         }
         depth = (depth + line.matches('{').count() as i32 - line.matches('}').count() as i32).max(0);
     }
-    (sites, imports)
+    (blocks, imports)
 }
 
 /// Files for an import: relative to the Caddyfile's dir; absolute container paths mapped to the host;
